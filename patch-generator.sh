@@ -310,7 +310,6 @@ function glue_patch() {
     # others are version dependent
     local -a glue=(
         "${glue_dir}/bcachefs-kconf.patch"
-        "${glue_dir}/bcachefs-module-version.patch"
     )
 
     if [[ -d "${glue_dir}/${bcachefs_tag}/" ]]; then
@@ -327,6 +326,36 @@ function glue_patch() {
         log 'Appending glue patch: %s' "${f}"
         cat "${f}" || exit 1
     done
+}
+
+function inject_modinfo_version() {
+    local bch_version="${1}"
+    local file="${2}"
+    local content tmp line injected
+
+    [[ -f "${file}" ]] || die "Makefile for modinfo version not found at ${file}"
+
+    tmp="$(mktemp --tmpdir="${file%/*}" "${file##*/}.XXXXX")" || die "Could not create temp file"
+    injected=0
+
+    mapfile -t content < "${file}"
+
+    for line in "${content[@]}"; do
+        # inject after first comment block
+        if [[ "${line}" =~ ^# ]]; then
+            :
+        elif (( ! injected )); then
+            echo "" >> "${tmp}" || die "Could not write to ${tmp}"
+            echo "# The module's version, in its .modinfo: init/module.rs, injected during patch generation" >> "${tmp}" || die "Could not write to ${tmp}"
+            echo "RUSTFLAGS_mod.o += --cfg bch_version" >> "${tmp}" || die "Could not write to ${tmp}"
+            echo "export BCACHEFS_VERSION := ${bch_version}" >> "${tmp}" || die "Could not write to ${tmp}"
+            injected=1
+        fi
+
+        echo "${line}" >> "${tmp}" || die "Could not write to ${tmp}"
+    done
+
+    mv "${tmp}" "${file}" || die "Could no replace ${file} with ${tmp}"
 }
 
 # stage dkms module for a given bcachefs revision
@@ -355,8 +384,7 @@ function bcachefs_patch_from_tools_rev() {
 
     # use bcachefs-dkms to stage module sources and vendor crates
     pushd "${bch_tools}" >/dev/null || die "pushd ${bch_tools} failed"
-    printf '%s' "${bch_version}" > .version || die "Failed to write .version"
-    make version.h || die "Failed to make version.h"
+    inject_modinfo_version "${bch_version}" fs/Makefile
     cargo run --package bcachefs-dkms -- "${dkms}" || die "bcachefs-dkms failed"
     popd >/dev/null || die "popd failed"
 
